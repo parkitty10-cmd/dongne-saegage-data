@@ -1,0 +1,12 @@
+/raw/
+/build/
+/site/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*key*.txt
+*key*.json
+*.pem
+*.key
+*키*
