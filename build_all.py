@@ -13,11 +13,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fetch import APIS, FetchError, transform, text_field
+from fetch import APIS, FetchError, REGIONS, transform, text_field
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_OUT = HERE / "build" / "data"
-PAGE = re.compile(r"(general_restaurants|rest_cafes)_(new|closed)_(\d{4,})\.json")
+PAGE = re.compile(r"(general_restaurants|rest_cafes)_(new|closed)_(\d{7})_(\d{4,})\.json")
 
 
 def folder_date(value):
@@ -54,37 +54,40 @@ def read_raw(raw, allow_partial=False):
         match = PAGE.fullmatch(path.name)
         if not match:
             raise FetchError("이름을 확인할 수 없는 원본 JSON 파일이 있습니다.")
-        api, mode, page = match.groups()
+        api, mode, region, page = match.groups()
         page = int(page)
-        if page < 1 or page in groups[api, mode]:
+        if region not in REGIONS or page < 1 or page in groups[api, mode, region]:
             raise FetchError("쪽 번호가 잘못되었거나 중복되었습니다.")
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
         if (not isinstance(payload, dict) or type(payload.get("total")) is not int
                 or payload["total"] < 0 or not isinstance(payload.get("items"), list)
                 or not all(isinstance(row, dict) for row in payload["items"])):
             raise FetchError("원본의 total 또는 items 형식이 올바르지 않습니다.")
-        groups[api, mode][page] = payload
+        groups[api, mode, region][page] = payload
     records = []
     for api in APIS:
         for mode in ("new", "closed"):
-            pages = groups.get((api, mode), {})
-            if 1 not in pages:
-                if allow_partial and not pages:
-                    print(f"경고: {api}/{mode} 원본이 없는 시험 자료입니다.")
-                    continue
-                raise FetchError(f"{api}/{mode}: 첫 쪽이 없어 전체 건수를 검증할 수 없습니다.")
-            total = pages[1]["total"]
-            last = max(1, (total + 99) // 100)
-            # 빠진 쪽, 중간 쪽의 빈 행, 초과 행도 모두 전체 total과 비교합니다.
-            gap = sum(abs(len(pages.get(n, {}).get("items", [])) -
-                          max(0, min(100, total - (n - 1) * 100)))
-                      for n in set(range(1, last + 1)) | set(pages))
-            rows = [row for p in pages.values() for row in p["items"]]
+            total, gap, drift, rows = 0, 0, 0, []
+            for region in REGIONS:
+                pages = groups.get((api, mode, region), {})
+                if 1 not in pages:
+                    if allow_partial and not pages:
+                        print(f"경고: {api}/{mode}/{region} 원본이 없는 시험 자료입니다.")
+                        continue
+                    raise FetchError(f"{api}/{mode}/{region}: 첫 쪽이 없어 전체 건수를 검증할 수 없습니다.")
+                count = pages[1]["total"]
+                last = max(1, (count + 99) // 100)
+                # 빠진 쪽, 중간 쪽의 빈 행, 초과 행도 모두 지역 total과 비교합니다.
+                gap += sum(abs(len(pages.get(n, {}).get("items", [])) -
+                               max(0, min(100, count - (n - 1) * 100)))
+                           for n in set(range(1, last + 1)) | set(pages))
+                drift += max(abs(p["total"] - count) for p in pages.values())
+                total += count
+                rows.extend(row for p in pages.values() for row in p["items"])
             ids = [text_field(row, "MNG_NO") for row in rows]
             if any(not number for number in ids):
                 raise FetchError(f"{api}/{mode}: 고유번호가 없는 자료가 있습니다.")
-            discrepancy = max(gap, abs(total - len(set(ids))), len(ids) - len(set(ids)),
-                              max(abs(p["total"] - total) for p in pages.values()))
+            discrepancy = max(gap, abs(total - len(set(ids))), len(ids) - len(set(ids)), drift)
             if discrepancy:
                 message = (f"{api}/{mode}: 전체 {total}건, 실제 {len(rows)}건, "
                            f"고유 {len(set(ids))}건, 쪽별 오차 {gap}건, 최대 차이 {discrepancy}건")
@@ -172,14 +175,15 @@ class SelfTest(unittest.TestCase):
         (self.out / "old.js").write_text("기존 자료", encoding="utf-8")
         for api in APIS:
             for mode in ("new", "closed"):
-                self.page(api, mode, 1, 0, [])
+                for region in REGIONS:
+                    self.page(api, mode, 1, 0, [], region)
         self.row = {"MNG_NO": "1", "BPLC_NM": "시험 가게", "LCPMT_YMD": "20260924",
                     "LOTNO_ADDR": "전남광주통합특별시 장성군 진원면 산동리 1",
                     "DAT_UPDT_PNT": "20261221010203"}
         self.page("general_restaurants", "new", 1, 1, [self.row])
 
-    def page(self, api, mode, n, total, items):
-        (self.raw / f"{api}_{mode}_{n:04d}.json").write_text(
+    def page(self, api, mode, n, total, items, region=REGIONS[0]):
+        (self.raw / f"{api}_{mode}_{region}_{n:04d}.json").write_text(
             json.dumps({"total": total, "items": items}), encoding="utf-8")
 
     def preserved(self):
@@ -202,6 +206,16 @@ class SelfTest(unittest.TestCase):
         with self.assertRaises(FetchError):
             build(self.raw, self.out)
         self.preserved()
+
+    def test_missing_region(self):
+        (self.raw / f"rest_cafes_new_{REGIONS[-1]}_0001.json").unlink()
+        with self.assertRaises(FetchError):
+            build(self.raw, self.out)
+        self.preserved()
+
+    def test_adds_up_regions(self):
+        self.page("general_restaurants", "new", 1, 1, [{**self.row, "MNG_NO": "2"}], REGIONS[1])
+        self.assertEqual(len(build(self.raw, self.out)["shops"]), 2)
 
     def test_regions_and_merge(self):
         rows = [self.row,
@@ -226,7 +240,7 @@ class SelfTest(unittest.TestCase):
         self.assertEqual(len(build(self.raw, self.out, True)["shops"]), 1)
 
     def test_bad_json(self):
-        (self.raw / "rest_cafes_new_0001.json").write_text("{", encoding="utf-8")
+        (self.raw / f"rest_cafes_new_{REGIONS[0]}_0001.json").write_text("{", encoding="utf-8")
         with self.assertRaises(ValueError):
             build(self.raw, self.out)
         self.preserved()

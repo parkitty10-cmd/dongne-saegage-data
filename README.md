@@ -10,6 +10,8 @@
 
 GitHub Pages는 HTTPS와 `Access-Control-Allow-Origin: *`로 자료를 제공합니다. 첫 게시 후 실제 응답 헤더도 확인하세요.
 
+2026-12-22 공지로 바뀐 새 API(`_v2`)는 지역 코드가 필수라, 시도별 전체 코드 16개(`fetch.py`의 `REGIONS`)로 나누어 받습니다. 행정구역이 바뀌면 이 목록을 확인하세요.
+
 다운로드는 같은 한국 날짜의 완료된 페이지를 이어받으며 최초 시도 뒤 최대 3번 재시도합니다(60·120·180초 대기). 일별 요청 예산도 재시도 사이에 유지합니다. 날짜가 바뀌면 새 날짜 폴더로 받습니다. API 원본이 수집 중 변하면 전체 건수 검사에서 실패할 수 있습니다.
 
 `python download_all.py` → `python build_all.py` → `node scripts/copy-data.mjs` → `node scripts/check-data.mjs` 순서입니다. 키는 받기 단계의 환경변수에서만 읽습니다. 다운로드 결과는 `raw/YYYYMMDD`, 중간 JS는 `build/data`, 게시 결과는 `site/data/index.json`, `site/data/area_*.json`입니다. 이 세 폴더는 커밋하지 않습니다.

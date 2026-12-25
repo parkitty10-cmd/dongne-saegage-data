@@ -12,7 +12,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from fetch import APIS, FetchError, KST, Secrets
+from fetch import APIS, FetchError, KST, REGIONS, Secrets
 
 HERE = Path(__file__).resolve().parent
 KEEP = 'MNG_NO BPLC_NM BZSTAT_SE_NM LCPMT_YMD CLSBIZ_YMD SALS_STTS_CD LOTNO_ADDR ROAD_NM_ADDR DAT_UPDT_PNT'.split()
@@ -51,16 +51,17 @@ class Downloader:
                     return False
                 time.sleep(wait)
 
-    def get(self, api, mode, page):
-        path = self.root / f'{api}_{mode}_{page:04d}.json'
+    def get(self, api, mode, region, page):
+        path = self.root / f'{api}_{mode}_{region}_{page:04d}.json'
         if path.exists():
             return json.loads(path.read_text(encoding='utf-8'))
         query = dict(serviceKey=self.secrets.key, returnType='json', numOfRows=PAGE_SIZE, pageNo=page)
+        query['cond[OPN_ATMY_GRP_CD::EQ]'] = region + '_ALL'
         if mode == 'new':
             query['cond[LCPMT_YMD::GTE]'] = self.start
         else:
             query.update({'cond[SALS_STTS_CD::EQ]': '03', 'cond[DAT_UPDT_PNT::GTE]': self.start + '000000'})
-        url = f'https://apis.data.go.kr/1741000/{api}/info?' + urllib.parse.urlencode(query)
+        url = f'https://apis.data.go.kr/1741000/{api}_v2/info_v2?' + urllib.parse.urlencode(query)
         self.reserve(api)
         failed = False
         try:
@@ -108,14 +109,18 @@ def main(argv=None):
         # Budget metadata stays outside the page directory read by build_all.py.
         downloader = Downloader(root, start, secrets)
         jobs = []
-        for api in APIS:
-            for mode in ('new', 'closed'):
-                if not downloader.fetch_page((api, mode, 1)):
-                    raise FetchError('First page failed.')
-                total = downloader.get(api, mode, 1)['total']
-                jobs.extend((api, mode, n) for n in range(2, math.ceil(total / PAGE_SIZE) + 1))
-                print(f'{api}/{mode}: {total}', flush=True)
         with ThreadPoolExecutor(WORKERS) as pool:
+            firsts = [(api, mode, region, 1) for api in APIS for mode in ('new', 'closed') for region in REGIONS]
+            # Probe one request first so a bad key does not burn the daily budget.
+            if not downloader.fetch_page(firsts[0]) or not all(list(pool.map(downloader.fetch_page, firsts))):
+                raise FetchError('First page failed.')
+            for api, mode, region, _ in firsts:
+                total = downloader.get(api, mode, region, 1)['total']
+                # An unknown region code returns 0 rows without an error.
+                if not total:
+                    raise FetchError('Empty region.')
+                jobs.extend((api, mode, region, n) for n in range(2, math.ceil(total / PAGE_SIZE) + 1))
+                print(f'{api}/{mode}/{region}: {total}', flush=True)
             failed = list(pool.map(downloader.fetch_page, jobs)).count(False)
         if failed:
             raise FetchError(f'{failed} pages failed.')
