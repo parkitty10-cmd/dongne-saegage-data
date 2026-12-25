@@ -41,7 +41,7 @@ class DownloadTests(unittest.TestCase):
                 pages.mkdir()
                 downloader = download_all.Downloader(pages, '20260924', Secrets(encoded))
                 try:
-                    downloader.get('rest_cafes', 'new', 1)
+                    downloader.get('rest_cafes', 'new', '6110000', 1)
                 except FetchError as caught:
                     trace = ''.join(traceback.format_exception(caught))
                 else:
@@ -55,13 +55,13 @@ class DownloadTests(unittest.TestCase):
     def test_flaky_page_is_retried_and_failure_does_not_cancel_others(self):
         calls = []
 
-        def fake_get(downloader, api, mode, page):
-            calls.append((api, mode, page))
-            if (api, mode) == ('rest_cafes', 'new'):
-                if page == 2 or (page == 3 and calls.count((api, mode, 3)) < 2):
+        def fake_get(downloader, api, mode, region, page):
+            calls.append((api, mode, region, page))
+            if (api, mode, region) == ('rest_cafes', 'new', '6110000'):
+                if page == 2 or (page == 3 and calls.count((api, mode, region, 3)) < 2):
                     raise FetchError('flaky')
                 return {'total': 1000, 'items': []}
-            return {'total': 0, 'items': []}
+            return {'total': 1, 'items': []}
 
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.dict('os.environ', {'DATA_GO_KR_KEY': 'TEST'}, clear=True), \
@@ -71,10 +71,19 @@ class DownloadTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(download_all.main([]), 1)
             self.assertFalse(list(Path(temporary).rglob('DONE')))
-        self.assertEqual(calls.count(('rest_cafes', 'new', 2)), 3)
-        self.assertEqual(calls.count(('rest_cafes', 'new', 3)), 2)
+        self.assertEqual(calls.count(('rest_cafes', 'new', '6110000', 2)), 3)
+        self.assertEqual(calls.count(('rest_cafes', 'new', '6110000', 3)), 2)
         for page in range(4, 11):
-            self.assertIn(('rest_cafes', 'new', page), calls)
+            self.assertIn(('rest_cafes', 'new', '6110000', page), calls)
+
+    def test_empty_region_stops(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.dict('os.environ', {'DATA_GO_KR_KEY': 'TEST'}, clear=True), \
+                patch.object(download_all, 'HERE', Path(temporary)), \
+                patch.object(download_all.Downloader, 'get', return_value={'total': 0, 'items': []}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(download_all.main([]), 1)
+            self.assertFalse(list(Path(temporary).rglob('DONE')))
 
     def test_resume_and_clean_reflected_key(self):
         fake = 'TEST+ONLY/value=='
@@ -88,11 +97,14 @@ class DownloadTests(unittest.TestCase):
             response = unittest.mock.MagicMock()
             response.__enter__.return_value.read.return_value = json.dumps(payload).encode()
             with patch('urllib.request.urlopen', return_value=response) as network:
-                first = downloader.get('rest_cafes', 'new', 1)
-                second = downloader.get('rest_cafes', 'new', 1)
+                first = downloader.get('rest_cafes', 'new', '6110000', 1)
+                second = downloader.get('rest_cafes', 'new', '6110000', 1)
             self.assertEqual(first, second)
             self.assertEqual(network.call_count, 1)
-            self.assertNotIn(fake, (root / 'rest_cafes_new_0001.json').read_text(encoding='utf-8'))
+            url = urllib.parse.unquote(network.call_args.args[0])
+            self.assertIn('/rest_cafes_v2/info_v2?', url)
+            self.assertIn('cond[OPN_ATMY_GRP_CD::EQ]=6110000_ALL', url)
+            self.assertNotIn(fake, (root / 'rest_cafes_new_6110000_0001.json').read_text(encoding='utf-8'))
             self.assertEqual(json.loads((downloader.budget_root / 'calls.json').read_text())['rest_cafes'], 1)
 
 
